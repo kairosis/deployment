@@ -1,0 +1,266 @@
+name: kairosis-stack
+
+services:
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Infrastructure
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: kairosis-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kairosis
+      POSTGRES_USER: kairosis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "5431:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kairosis"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: kairosis-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: kairosis
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+    ports:
+      - "5671:5672"
+      - "15671:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    container_name: kairosis-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: kairosis
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
+    ports:
+      - "9100:9000"
+      - "9101:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  neo4j:
+    image: neo4j:5-community
+    container_name: kairosis-neo4j
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD}"
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_dbms_security_procedures_unrestricted: "apoc.*"
+    ports:
+      - "8474:7474"
+      - "8687:7687"
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: kairosis-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Kairosis — event collection & normalization
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  kairosis-api:
+    image: ${GHCR_ORG}/kairosis-api:${TAG:-latest}
+    container_name: kairosis-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    ports:
+      - "3200:3200"
+    environment:
+      NODE_ENV: production
+      PORT: 3200
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: kairosis
+      POSTGRES_USER: kairosis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      DATABASE_URL: postgresql://kairosis:${POSTGRES_PASSWORD}@postgres:5432/kairosis
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: kairosis
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+      RABBITMQ_URL: amqp://kairosis:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      RABBITMQ_EXCHANGE: kairosis.topic
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-http://localhost:3200}
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      MINIO_USE_SSL: "false"
+      MINIO_ACCESS_KEY: kairosis
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
+      MINIO_BUCKET: kairosis
+      CLAIMCHECK_THRESHOLD_BYTES: ${CLAIMCHECK_THRESHOLD_BYTES:-131072}
+      CLAIMCHECK_URL_EXPIRY_SECONDS: ${CLAIMCHECK_URL_EXPIRY_SECONDS:-60}
+
+  kairosis-dashboard:
+    image: ${GHCR_ORG}/kairosis-dashboard:${TAG:-latest}
+    container_name: kairosis-dashboard
+    restart: unless-stopped
+    depends_on:
+      - kairosis-api
+    ports:
+      - "3001:3001"
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      NEXT_PUBLIC_API_URL: ${API_PUBLIC_URL:-http://localhost:3200}
+
+  kairosis-poller-worker:
+    image: ${GHCR_ORG}/kairosis-poller-worker:${TAG:-latest}
+    container_name: kairosis-poller-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: kairosis
+      POSTGRES_USER: kairosis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      DATABASE_URL: postgresql://kairosis:${POSTGRES_PASSWORD}@postgres:5432/kairosis
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: kairosis
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+      RABBITMQ_URL: amqp://kairosis:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      RABBITMQ_EXCHANGE: kairosis.topic
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      MINIO_USE_SSL: "false"
+      MINIO_ACCESS_KEY: kairosis
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
+      MINIO_BUCKET: kairosis
+      POLLER_DEFAULT_INTERVAL: ${POLLER_DEFAULT_INTERVAL:-300}
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Arachni — knowledge graph (Neo4j)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  arachni-server:
+    image: ${GHCR_ORG}/arachni-server:${TAG:-latest}
+    container_name: arachni-server
+    restart: unless-stopped
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+    ports:
+      - "3100:3000"
+    environment:
+      NODE_ENV: production
+      RABBITMQ_URL: amqp://kairosis:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      RABBITMQ_EXCHANGE: kairosis.topic
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD}
+      NEO4J_DATABASE: neo4j
+      SERVER_PORT: 3000
+
+  arachni-web:
+    image: ${GHCR_ORG}/arachni-web:${TAG:-latest}
+    container_name: arachni-web
+    restart: unless-stopped
+    depends_on:
+      - arachni-server
+    ports:
+      - "3101:3001"
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      NEXT_PUBLIC_API_URL: ${ARACHNI_PUBLIC_URL:-http://localhost:3100}
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Mneme — vector memory (Qdrant)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  mneme-server:
+    image: ${GHCR_ORG}/mneme-server:${TAG:-latest}
+    container_name: mneme-server
+    restart: unless-stopped
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      RABBITMQ_URL: amqp://kairosis:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      RABBITMQ_EXCHANGE: kairosis.topic
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_COLLECTION: mneme
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      SERVER_PORT: 3000
+
+  mneme-web:
+    image: ${GHCR_ORG}/mneme-web:${TAG:-latest}
+    container_name: mneme-web
+    restart: unless-stopped
+    depends_on:
+      - mneme-server
+    ports:
+      - "3002:3001"
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      NEXT_PUBLIC_API_URL: ${MNEME_PUBLIC_URL:-http://localhost:3000}
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+  minio_data:
+  neo4j_data:
+  neo4j_logs:
+  qdrant_data:
