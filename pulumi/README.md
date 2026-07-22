@@ -4,9 +4,10 @@ A basic [Pulumi](https://www.pulumi.com/) program that provisions, via the
 Docker provider:
 
 - a **Neo4j** container (`neo4j:5-community` by default),
-- a **shared bridge network** (`kairosis-net`) so other containers can reach it
-  by name (e.g. `bolt://kairosis-neo4j:7687`),
-- two **on-disk volumes** (`data` and `logs`) bind-mounted under `./data`.
+- a **MinIO** container (`minio/minio:latest` by default) for object storage,
+- a **shared bridge network** (`kairosis-net`) so the containers can reach each
+  other by name (e.g. `bolt://kairosis-neo4j:7687`, `http://kairosis-minio:9000`),
+- **on-disk volumes** bind-mounted under `./data` (Neo4j `data`/`logs`, MinIO `data`).
 
 ## Prerequisites
 
@@ -39,11 +40,19 @@ http://localhost:8474) and connect over Bolt at `boltUrl`
 
 | Key            | Default              | Description                                  |
 |----------------|----------------------|----------------------------------------------|
-| `neo4jImage`   | `neo4j:5-community`  | Docker image to run                          |
+| `neo4jImage`   | `neo4j:5-community`  | Neo4j image to run                           |
 | `neo4jPassword`| `changeme` (secret)  | Password for the `neo4j` user                |
 | `httpPort`     | `8474`               | Host port mapped to Neo4j Browser (7474)     |
 | `boltPort`     | `8687`               | Host port mapped to Bolt (7687)              |
-| `dataPath`     | `./data`             | Host directory holding the `data`/`logs` volumes |
+| `minioImage`   | `minio/minio:latest` | MinIO image to run                           |
+| `minioRootUser`| `kairosis`           | MinIO root user                              |
+| `minioPassword`| `changeme` (secret)  | MinIO root password (min 8 chars)            |
+| `minioApiPort` | `9100`               | Host port mapped to the S3 API (9000)        |
+| `minioConsolePort` | `9101`           | Host port mapped to the console (9001)       |
+| `dataPath`     | `./data`             | Host directory holding the on-disk volumes   |
+
+Both passwords are also picked up from the `NEO4J_PASSWORD` / `MINIO_SECRET_KEY`
+environment variables when running under `scripts/with-secrets.sh` (SOPS).
 
 ## Tear down
 
