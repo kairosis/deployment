@@ -1,0 +1,5 @@
+config:
+  kairosis-pulumi:neo4jImage: neo4j:5-community
+  kairosis-pulumi:httpPort: "8474"
+  kairosis-pulumi:boltPort: "8687"
+  # Set a real password with: pulumi config set neo4jPassword <value> --secret

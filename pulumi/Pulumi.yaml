@@ -1,0 +1,10 @@
+name: kairosis-pulumi
+runtime:
+  name: nodejs
+  options:
+    typescript: true
+description: Basic Pulumi TypeScript deployment for a Neo4j Docker container with a shared network and on-disk volumes.
+config:
+  pulumi:tags:
+    value:
+      pulumi:template: ""
