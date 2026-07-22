@@ -1,0 +1,11 @@
+# Secrets — never commit plaintext secrets or private keys.
+.env
+*.dec.yaml
+secrets/*.dec.yaml
+# age private keys
+key.txt
+keys.txt
+*.agekey
+
+# Local env
+.DS_Store
