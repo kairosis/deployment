@@ -1,0 +1,14 @@
+{
+  "name": "kairosis-pulumi",
+  "version": "0.1.0",
+  "description": "Basic Pulumi TypeScript deployment: Neo4j Docker container with a shared network and on-disk volumes",
+  "main": "index.ts",
+  "devDependencies": {
+    "@types/node": "^20",
+    "typescript": "^5.4"
+  },
+  "dependencies": {
+    "@pulumi/docker": "^4.5.0",
+    "@pulumi/pulumi": "^3.113.0"
+  }
+}
