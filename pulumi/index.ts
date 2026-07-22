@@ -13,7 +13,14 @@ import * as docker from "@pulumi/docker";
 const config = new pulumi.Config();
 
 const neo4jImage = config.get("neo4jImage") ?? "neo4j:5-community";
-const neo4jPassword = config.getSecret("neo4jPassword") ?? pulumi.secret("changeme");
+
+// Password resolution order:
+//   1. NEO4J_PASSWORD env var — supplied by SOPS via `scripts/with-secrets.sh`
+//   2. Pulumi native secret  — `pulumi config set neo4jPassword <v> --secret`
+//   3. fallback "changeme"
+const neo4jPassword = process.env.NEO4J_PASSWORD
+    ? pulumi.secret(process.env.NEO4J_PASSWORD)
+    : config.getSecret("neo4jPassword") ?? pulumi.secret("changeme");
 
 // Host ports (mirrors the docker-compose defaults in this repo).
 const httpPort = config.getNumber("httpPort") ?? 8474; // Neo4j Browser  -> 7474

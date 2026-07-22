@@ -1,0 +1,11 @@
+# SOPS configuration — https://github.com/getsops/sops
+#
+# The `age` recipient below is a PUBLIC key; it is safe to commit. Anyone with
+# it can *encrypt*, but only a holder of the matching private key can *decrypt*.
+#
+# `scripts/setup-secrets.sh` fills in the real recipient after generating your
+# key. If you set it up by hand, replace the placeholder with your public key
+# from `age-keygen` (starts with `age1...`).
+creation_rules:
+  - path_regex: secrets/secrets\.enc\.yaml$
+    age: age1REPLACE_WITH_YOUR_PUBLIC_KEY
