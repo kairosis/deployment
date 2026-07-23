@@ -64,6 +64,26 @@ neither is set. The dashboard and Authelia's dev notifier (which writes reset
 links to `data/authelia/notification.txt` instead of sending email) are meant
 for local use — harden both before any real deployment.
 
+## Project layout
+
+```
+pulumi/
+  index.ts              orchestrator — creates the network, wires services, exports outputs
+  src/
+    config.ts           all config keys, defaults, and secret resolution
+    volume.ts           shared on-disk bind-volume helper
+    services/
+      neo4j.ts          one factory per service
+      minio.ts
+      authelia.ts
+      traefik.ts
+  authelia/             Authelia config mounted read-only into the container
+```
+
+Each service module exports a `create<Service>(args)` factory that owns its
+image, container, volumes, and Traefik labels. `index.ts` just passes the
+relevant config slice from `src/config.ts` and wires dependencies.
+
 ## Prerequisites
 
 - [Pulumi CLI](https://www.pulumi.com/docs/install/)
