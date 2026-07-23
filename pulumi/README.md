@@ -7,26 +7,62 @@ Docker provider:
 - a **MinIO** container (`minio/minio:latest` by default) for object storage,
 - a **Traefik** reverse proxy (`traefik:v3.1` by default) that fronts the HTTP
   UIs via Docker label discovery,
+- an **Authelia** SSO provider (`authelia/authelia:4.38` by default) wired into
+  Traefik as `forwardAuth` middleware,
 - a **shared bridge network** (`kairosis-net`) so the containers can reach each
   other by name (e.g. `bolt://kairosis-neo4j:7687`, `http://kairosis-minio:9000`),
-- **on-disk volumes** bind-mounted under `./data` (Neo4j `data`/`logs`, MinIO `data`).
+- **on-disk volumes** bind-mounted under `./data` (Neo4j `data`/`logs`, MinIO
+  `data`, Authelia `data`).
 
-## Reverse proxy (Traefik)
+## Reverse proxy (Traefik) + SSO (Authelia)
 
 Traefik listens on port 80 (the `web` entrypoint) and routes by hostname using
-`*.<domain>` rules (default `domain` is `localhost`, which resolves to
-127.0.0.1 in browsers). Its dashboard is on port 8080.
+`*.<domain>` rules; its dashboard is on port 8080. Authelia protects the UIs:
+Traefik delegates auth to it through the `authelia@docker` `forwardAuth`
+middleware, so any unauthenticated request is redirected to the Authelia portal
+before it reaches the service.
 
-| URL | Routes to |
-|-----|-----------|
-| http://neo4j.localhost | Neo4j Browser (7474) |
-| http://minio.localhost | MinIO console (9001) |
-| http://s3.localhost | MinIO S3 API (9000) |
-| http://localhost:8080 | Traefik dashboard |
+| URL | Routes to | Auth |
+|-----|-----------|------|
+| http://auth.example.com | Authelia portal | — |
+| http://neo4j.example.com | Neo4j Browser (7474) | SSO |
+| http://minio.example.com | MinIO console (9001) | SSO |
+| http://s3.example.com | MinIO S3 API (9000) | open (programmatic clients) |
+| http://localhost:8080 | Traefik dashboard | open (insecure API) |
 
 Routing is driven by `traefik.*` labels on each container; Traefik discovers
-them through the Docker socket (mounted read-only). The dashboard runs with
-`--api.insecure` for local convenience — lock it down before any real deployment.
+them through the Docker socket (mounted read-only).
+
+### Domain + hosts entries
+
+**Authelia SSO requires a dotted domain** — it rejects `localhost` for session
+cookies, and every protected service must live under the same parent domain as
+the auth cookie. The default `domain` is therefore `example.com`. Point the
+sub-domains at your machine by adding to `/etc/hosts`:
+
+```
+127.0.0.1 auth.example.com neo4j.example.com minio.example.com s3.example.com
+```
+
+If you set a different `domain`, also update the three `example.com` references
+in `pulumi/authelia/configuration.yml` to match.
+
+### Users and secrets
+
+The sample login is `authelia` / `authelia` — **change it.** Edit
+`pulumi/authelia/users_database.yml` and generate a fresh hash with:
+
+```bash
+docker run --rm authelia/authelia:4.38 \
+  authelia crypto hash generate argon2 --password 'your-password'
+```
+
+Authelia's three secrets (`AUTHELIA_JWT_SECRET`, `AUTHELIA_SESSION_SECRET`,
+`AUTHELIA_STORAGE_ENCRYPTION_KEY`) come from the environment (SOPS via
+`scripts/with-secrets.sh`) or Pulumi config; insecure dev fallbacks are used if
+neither is set. The dashboard and Authelia's dev notifier (which writes reset
+links to `data/authelia/notification.txt` instead of sending email) are meant
+for local use — harden both before any real deployment.
 
 ## Prerequisites
 
@@ -71,11 +107,16 @@ http://localhost:8474) and connect over Bolt at `boltUrl`
 | `traefikImage` | `traefik:v3.1`       | Traefik image to run                         |
 | `traefikHttpPort` | `80`              | Host port for the Traefik `web` entrypoint   |
 | `traefikDashboardPort` | `8080`       | Host port for the Traefik dashboard/API      |
-| `domain`       | `localhost`          | Domain suffix for router host rules          |
+| `autheliaImage` | `authelia/authelia:4.38` | Authelia image to run                   |
+| `autheliaJwtSecret` | dev fallback (secret) | Reset-password JWT secret            |
+| `autheliaSessionSecret` | dev fallback (secret) | Session secret                   |
+| `autheliaStorageKey` | dev fallback (secret) | Storage encryption key (≥ 20 chars) |
+| `domain`       | `example.com`        | Domain suffix for router host rules          |
 | `dataPath`     | `./data`             | Host directory holding the on-disk volumes   |
 
-Both passwords are also picked up from the `NEO4J_PASSWORD` / `MINIO_SECRET_KEY`
-environment variables when running under `scripts/with-secrets.sh` (SOPS).
+Secrets are also picked up from environment variables when running under
+`scripts/with-secrets.sh` (SOPS): `NEO4J_PASSWORD`, `MINIO_SECRET_KEY`,
+`AUTHELIA_JWT_SECRET`, `AUTHELIA_SESSION_SECRET`, `AUTHELIA_STORAGE_ENCRYPTION_KEY`.
 
 ## Tear down
 

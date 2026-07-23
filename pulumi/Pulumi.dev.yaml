@@ -9,7 +9,13 @@ config:
   kairosis-pulumi:traefikImage: traefik:v3.1
   kairosis-pulumi:traefikHttpPort: "80"
   kairosis-pulumi:traefikDashboardPort: "8080"
-  kairosis-pulumi:domain: localhost
-  # Set real passwords with:
+  kairosis-pulumi:autheliaImage: authelia/authelia:4.38
+  # Authelia SSO needs a dotted domain; if you change it, update
+  # pulumi/authelia/configuration.yml to match.
+  kairosis-pulumi:domain: example.com
+  # Set real secrets with (or supply via SOPS / scripts/with-secrets.sh):
   #   pulumi config set neo4jPassword <value> --secret
   #   pulumi config set minioPassword <value> --secret
+  #   pulumi config set autheliaJwtSecret <value> --secret
+  #   pulumi config set autheliaSessionSecret <value> --secret
+  #   pulumi config set autheliaStorageKey <value> --secret
