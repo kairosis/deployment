@@ -50,6 +50,12 @@ export const minio = {
     password: secret("MINIO_SECRET_KEY", "minioPassword", "changeme"),
 };
 
+export const qdrant = {
+    image: config.get("qdrantImage") ?? "qdrant/qdrant:latest",
+    httpPort: config.getNumber("qdrantHttpPort") ?? 6333, // REST API + dashboard
+    grpcPort: config.getNumber("qdrantGrpcPort") ?? 6334, // gRPC
+};
+
 export const traefik = {
     image: config.get("traefikImage") ?? "traefik:v3.1",
     httpPort: config.getNumber("traefikHttpPort") ?? 80, // web entrypoint

@@ -5,6 +5,7 @@ import * as docker from "@pulumi/docker";
 import * as cfg from "./src/config";
 import { createNeo4j } from "./src/services/neo4j";
 import { createMinio } from "./src/services/minio";
+import { createQdrant } from "./src/services/qdrant";
 import { createAuthelia } from "./src/services/authelia";
 import { createTraefik } from "./src/services/traefik";
 
@@ -46,6 +47,16 @@ const minio = createMinio({
     consoleMiddlewares: cfg.autheliaMiddleware,
 });
 
+const qdrant = createQdrant({
+    network,
+    dataPath: cfg.dataPath,
+    domain: cfg.domain,
+    image: cfg.qdrant.image,
+    httpPort: cfg.qdrant.httpPort,
+    grpcPort: cfg.qdrant.grpcPort,
+    middlewares: cfg.autheliaMiddleware,
+});
+
 const authelia = createAuthelia({
     network,
     dataPath: cfg.dataPath,
@@ -62,7 +73,7 @@ const traefik = createTraefik({
     image: cfg.traefik.image,
     httpPort: cfg.traefik.httpPort,
     dashboardPort: cfg.traefik.dashboardPort,
-    dependsOn: [neo4j, minio, authelia],
+    dependsOn: [neo4j, minio, qdrant, authelia],
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -80,12 +91,17 @@ export const minioContainerName = minio.name;
 export const minioApiUrl = pulumi.interpolate`http://localhost:${cfg.minio.apiPort}`;
 export const minioConsoleUrl = pulumi.interpolate`http://localhost:${cfg.minio.consolePort}`;
 
+export const qdrantContainerName = qdrant.name;
+export const qdrantHttpUrl = pulumi.interpolate`http://localhost:${cfg.qdrant.httpPort}`;
+export const qdrantDashboardUrl = pulumi.interpolate`http://localhost:${cfg.qdrant.httpPort}/dashboard`;
+
 export const traefikContainerName = traefik.name;
 export const traefikDashboardUrl = pulumi.interpolate`http://localhost:${cfg.traefik.dashboardPort}`;
 // Routed URLs (via the Traefik web entrypoint on port 80).
 export const neo4jProxyUrl = `http://neo4j.${cfg.domain}`; // SSO-protected
 export const minioConsoleProxyUrl = `http://minio.${cfg.domain}`; // SSO-protected
 export const minioS3ProxyUrl = `http://s3.${cfg.domain}`; // open (programmatic access)
+export const qdrantProxyUrl = `http://qdrant.${cfg.domain}`; // SSO-protected
 
 export const autheliaContainerName = authelia.name;
 export const autheliaPortalUrl = `http://auth.${cfg.domain}`;
