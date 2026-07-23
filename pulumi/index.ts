@@ -40,6 +40,14 @@ const minioPassword = process.env.MINIO_SECRET_KEY
     ? pulumi.secret(process.env.MINIO_SECRET_KEY)
     : config.getSecret("minioPassword") ?? pulumi.secret("changeme");
 
+// Traefik reverse proxy
+const traefikImage = config.get("traefikImage") ?? "traefik:v3.1";
+const traefikHttpPort = config.getNumber("traefikHttpPort") ?? 80; // web entrypoint
+const traefikDashboardPort = config.getNumber("traefikDashboardPort") ?? 8080; // dashboard/API
+// Domain suffix used to build router host rules. `*.localhost` resolves to
+// 127.0.0.1 in most browsers, so it works out of the box for local dev.
+const domain = config.get("domain") ?? "localhost";
+
 // Where the volumes live on disk. Defaults to ./data next to this program so the
 // data survives `pulumi destroy` and is easy to find.
 const dataPath = config.get("dataPath") ?? path.join(process.cwd(), "data");
@@ -110,6 +118,13 @@ const neo4j = new docker.Container("neo4j", {
         { volumeName: neo4jData.name, containerPath: "/data" },
         { volumeName: neo4jLogs.name, containerPath: "/logs" },
     ],
+    // Traefik routes neo4j.<domain> to the Neo4j Browser (7474).
+    labels: [
+        { label: "traefik.enable", value: "true" },
+        { label: "traefik.http.routers.neo4j.rule", value: `Host(\`neo4j.${domain}\`)` },
+        { label: "traefik.http.routers.neo4j.entrypoints", value: "web" },
+        { label: "traefik.http.services.neo4j.loadbalancer.server.port", value: "7474" },
+    ],
     healthcheck: {
         tests: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"],
         interval: "10s",
@@ -155,6 +170,19 @@ const minio = new docker.Container("minio", {
         { internal: 9001, external: minioConsolePort }, // Console
     ],
     volumes: [{ volumeName: minioData.name, containerPath: "/data" }],
+    // Traefik routes minio.<domain> to the console (9001) and s3.<domain> to
+    // the S3 API (9000). Two routers, two services on the same container.
+    labels: [
+        { label: "traefik.enable", value: "true" },
+        { label: "traefik.http.routers.minio-console.rule", value: `Host(\`minio.${domain}\`)` },
+        { label: "traefik.http.routers.minio-console.entrypoints", value: "web" },
+        { label: "traefik.http.routers.minio-console.service", value: "minio-console" },
+        { label: "traefik.http.services.minio-console.loadbalancer.server.port", value: "9001" },
+        { label: "traefik.http.routers.minio-s3.rule", value: `Host(\`s3.${domain}\`)` },
+        { label: "traefik.http.routers.minio-s3.entrypoints", value: "web" },
+        { label: "traefik.http.routers.minio-s3.service", value: "minio-s3" },
+        { label: "traefik.http.services.minio-s3.loadbalancer.server.port", value: "9000" },
+    ],
     healthcheck: {
         tests: ["CMD", "mc", "ready", "local"],
         interval: "10s",
@@ -162,6 +190,46 @@ const minio = new docker.Container("minio", {
         retries: 10,
     },
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Traefik — reverse proxy
+//
+// Discovers the other containers on `kairosis-net` through the Docker socket
+// (read-only) and their `traefik.*` labels. The `web` entrypoint listens on
+// port 80; the dashboard/API is exposed on `traefikDashboardPort`.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const traefikRemoteImage = new docker.RemoteImage("traefik-image", {
+    name: traefikImage,
+    keepLocally: true,
+});
+
+const traefik = new docker.Container("traefik", {
+    name: "kairosis-traefik",
+    image: traefikRemoteImage.imageId,
+    restart: "unless-stopped",
+    command: [
+        "--api.dashboard=true",
+        "--api.insecure=true", // dashboard on :8080 — fine for local dev, lock down for prod
+        "--providers.docker=true",
+        "--providers.docker.exposedbydefault=false",
+        "--providers.docker.network=kairosis-net",
+        "--entrypoints.web.address=:80",
+    ],
+    networksAdvanced: [{ name: network.name }],
+    ports: [
+        { internal: 80, external: traefikHttpPort }, // web entrypoint
+        { internal: 8080, external: traefikDashboardPort }, // dashboard/API
+    ],
+    // Read-only access to the Docker socket so Traefik can watch containers.
+    volumes: [
+        {
+            hostPath: "/var/run/docker.sock",
+            containerPath: "/var/run/docker.sock",
+            readOnly: true,
+        },
+    ],
+}, { dependsOn: [neo4j, minio] });
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Outputs
@@ -176,3 +244,10 @@ export const volumePath = dataPath;
 export const minioContainerName = minio.name;
 export const minioApiUrl = pulumi.interpolate`http://localhost:${minioApiPort}`;
 export const minioConsoleUrl = pulumi.interpolate`http://localhost:${minioConsolePort}`;
+
+export const traefikContainerName = traefik.name;
+export const traefikDashboardUrl = pulumi.interpolate`http://localhost:${traefikDashboardPort}`;
+// Routed URLs (via the Traefik web entrypoint on port 80).
+export const neo4jProxyUrl = `http://neo4j.${domain}`;
+export const minioConsoleProxyUrl = `http://minio.${domain}`;
+export const minioS3ProxyUrl = `http://s3.${domain}`;

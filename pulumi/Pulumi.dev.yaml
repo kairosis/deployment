@@ -6,6 +6,10 @@ config:
   kairosis-pulumi:minioRootUser: kairosis
   kairosis-pulumi:minioApiPort: "9100"
   kairosis-pulumi:minioConsolePort: "9101"
+  kairosis-pulumi:traefikImage: traefik:v3.1
+  kairosis-pulumi:traefikHttpPort: "80"
+  kairosis-pulumi:traefikDashboardPort: "8080"
+  kairosis-pulumi:domain: localhost
   # Set real passwords with:
   #   pulumi config set neo4jPassword <value> --secret
   #   pulumi config set minioPassword <value> --secret
