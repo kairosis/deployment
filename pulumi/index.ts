@@ -44,9 +44,29 @@ const minioPassword = process.env.MINIO_SECRET_KEY
 const traefikImage = config.get("traefikImage") ?? "traefik:v3.1";
 const traefikHttpPort = config.getNumber("traefikHttpPort") ?? 80; // web entrypoint
 const traefikDashboardPort = config.getNumber("traefikDashboardPort") ?? 8080; // dashboard/API
-// Domain suffix used to build router host rules. `*.localhost` resolves to
-// 127.0.0.1 in most browsers, so it works out of the box for local dev.
-const domain = config.get("domain") ?? "localhost";
+// Domain suffix used to build router host rules. Authelia SSO requires a dotted
+// domain (it rejects `localhost` for session cookies) and every protected
+// service must sit under the same parent domain as the auth cookie — so the
+// default is `example.com`. Add matching /etc/hosts entries pointing the
+// sub-domains at 127.0.0.1 (see README).
+const domain = config.get("domain") ?? "example.com";
+
+// Authelia — SSO / forward-auth provider fronted by Traefik.
+const autheliaImage = config.get("autheliaImage") ?? "authelia/authelia:4.38";
+
+// Authelia requires three secrets. Resolution mirrors the other services:
+//   1. AUTHELIA_* env var — supplied by SOPS via `scripts/with-secrets.sh`
+//   2. Pulumi native secret
+//   3. insecure dev fallback (long enough to pass Authelia's validation)
+const autheliaJwtSecret = process.env.AUTHELIA_JWT_SECRET
+    ? pulumi.secret(process.env.AUTHELIA_JWT_SECRET)
+    : config.getSecret("autheliaJwtSecret") ?? pulumi.secret("insecure-dev-jwt-secret-change-me");
+const autheliaSessionSecret = process.env.AUTHELIA_SESSION_SECRET
+    ? pulumi.secret(process.env.AUTHELIA_SESSION_SECRET)
+    : config.getSecret("autheliaSessionSecret") ?? pulumi.secret("insecure-dev-session-secret-change-me");
+const autheliaStorageKey = process.env.AUTHELIA_STORAGE_ENCRYPTION_KEY
+    ? pulumi.secret(process.env.AUTHELIA_STORAGE_ENCRYPTION_KEY)
+    : config.getSecret("autheliaStorageKey") ?? pulumi.secret("insecure-dev-storage-encryption-key-change-me");
 
 // Where the volumes live on disk. Defaults to ./data next to this program so the
 // data survives `pulumi destroy` and is easy to find.
@@ -118,11 +138,13 @@ const neo4j = new docker.Container("neo4j", {
         { volumeName: neo4jData.name, containerPath: "/data" },
         { volumeName: neo4jLogs.name, containerPath: "/logs" },
     ],
-    // Traefik routes neo4j.<domain> to the Neo4j Browser (7474).
+    // Traefik routes neo4j.<domain> to the Neo4j Browser (7474), protected by
+    // Authelia SSO via the `authelia@docker` forward-auth middleware.
     labels: [
         { label: "traefik.enable", value: "true" },
         { label: "traefik.http.routers.neo4j.rule", value: `Host(\`neo4j.${domain}\`)` },
         { label: "traefik.http.routers.neo4j.entrypoints", value: "web" },
+        { label: "traefik.http.routers.neo4j.middlewares", value: "authelia@docker" },
         { label: "traefik.http.services.neo4j.loadbalancer.server.port", value: "7474" },
     ],
     healthcheck: {
@@ -172,11 +194,14 @@ const minio = new docker.Container("minio", {
     volumes: [{ volumeName: minioData.name, containerPath: "/data" }],
     // Traefik routes minio.<domain> to the console (9001) and s3.<domain> to
     // the S3 API (9000). Two routers, two services on the same container.
+    // The console is protected by Authelia SSO; the S3 API is left open so
+    // programmatic clients (which can't do interactive login) keep working.
     labels: [
         { label: "traefik.enable", value: "true" },
         { label: "traefik.http.routers.minio-console.rule", value: `Host(\`minio.${domain}\`)` },
         { label: "traefik.http.routers.minio-console.entrypoints", value: "web" },
         { label: "traefik.http.routers.minio-console.service", value: "minio-console" },
+        { label: "traefik.http.routers.minio-console.middlewares", value: "authelia@docker" },
         { label: "traefik.http.services.minio-console.loadbalancer.server.port", value: "9001" },
         { label: "traefik.http.routers.minio-s3.rule", value: `Host(\`s3.${domain}\`)` },
         { label: "traefik.http.routers.minio-s3.entrypoints", value: "web" },
@@ -189,6 +214,74 @@ const minio = new docker.Container("minio", {
         timeout: "10s",
         retries: 10,
     },
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Authelia — SSO / forward-auth provider
+//
+// Traefik delegates authentication to Authelia via the forward-auth middleware
+// defined by the labels below (`authelia@docker`). Config files are mounted
+// read-only; the sqlite session/regulation store lives on disk under
+// `dataPath/authelia`. The three required secrets come in as env vars.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const autheliaData = new docker.Volume("authelia-data", {
+    name: "authelia-data",
+    driver: "local",
+    driverOpts: {
+        type: "none",
+        device: path.join(dataPath, "authelia"),
+        o: "bind",
+    },
+});
+
+const autheliaRemoteImage = new docker.RemoteImage("authelia-image", {
+    name: autheliaImage,
+    keepLocally: true,
+});
+
+const authelia = new docker.Container("authelia", {
+    name: "kairosis-authelia",
+    image: autheliaRemoteImage.imageId,
+    restart: "unless-stopped",
+    command: ["--config=/config/configuration.yml"],
+    envs: [
+        pulumi.interpolate`AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET=${autheliaJwtSecret}`,
+        pulumi.interpolate`AUTHELIA_SESSION_SECRET=${autheliaSessionSecret}`,
+        pulumi.interpolate`AUTHELIA_STORAGE_ENCRYPTION_KEY=${autheliaStorageKey}`,
+    ],
+    // Alias `authelia` so Traefik's forward-auth address can use a stable host.
+    networksAdvanced: [{ name: network.name, aliases: ["authelia"] }],
+    volumes: [
+        {
+            hostPath: path.resolve(__dirname, "authelia", "configuration.yml"),
+            containerPath: "/config/configuration.yml",
+            readOnly: true,
+        },
+        {
+            hostPath: path.resolve(__dirname, "authelia", "users_database.yml"),
+            containerPath: "/config/users_database.yml",
+            readOnly: true,
+        },
+        { volumeName: autheliaData.name, containerPath: "/data" },
+    ],
+    // Routes auth.<domain> to the portal and defines the forward-auth middleware
+    // that the other routers reference as `authelia@docker`.
+    labels: [
+        { label: "traefik.enable", value: "true" },
+        { label: "traefik.http.routers.authelia.rule", value: `Host(\`auth.${domain}\`)` },
+        { label: "traefik.http.routers.authelia.entrypoints", value: "web" },
+        { label: "traefik.http.services.authelia.loadbalancer.server.port", value: "9091" },
+        {
+            label: "traefik.http.middlewares.authelia.forwardauth.address",
+            value: "http://authelia:9091/api/authz/forward-auth",
+        },
+        { label: "traefik.http.middlewares.authelia.forwardauth.trustForwardHeader", value: "true" },
+        {
+            label: "traefik.http.middlewares.authelia.forwardauth.authResponseHeaders",
+            value: "Remote-User,Remote-Groups,Remote-Name,Remote-Email",
+        },
+    ],
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -229,7 +322,7 @@ const traefik = new docker.Container("traefik", {
             readOnly: true,
         },
     ],
-}, { dependsOn: [neo4j, minio] });
+}, { dependsOn: [neo4j, minio, authelia] });
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Outputs
@@ -248,6 +341,9 @@ export const minioConsoleUrl = pulumi.interpolate`http://localhost:${minioConsol
 export const traefikContainerName = traefik.name;
 export const traefikDashboardUrl = pulumi.interpolate`http://localhost:${traefikDashboardPort}`;
 // Routed URLs (via the Traefik web entrypoint on port 80).
-export const neo4jProxyUrl = `http://neo4j.${domain}`;
-export const minioConsoleProxyUrl = `http://minio.${domain}`;
-export const minioS3ProxyUrl = `http://s3.${domain}`;
+export const neo4jProxyUrl = `http://neo4j.${domain}`; // SSO-protected
+export const minioConsoleProxyUrl = `http://minio.${domain}`; // SSO-protected
+export const minioS3ProxyUrl = `http://s3.${domain}`; // open (programmatic access)
+
+export const autheliaContainerName = authelia.name;
+export const autheliaPortalUrl = `http://auth.${domain}`;

@@ -1,0 +1,58 @@
+---
+# Authelia configuration — https://www.authelia.com/configuration/prologue/introduction/
+#
+# NOTE: the domain here (example.com) must match the Pulumi `domain` config.
+# If you change `domain`, update the three occurrences below to match.
+#
+# The three required secrets (session secret, storage encryption key, and the
+# reset-password JWT secret) are NOT in this file — they are injected as
+# environment variables by the Pulumi program (from SOPS or Pulumi config).
+
+theme: light
+
+server:
+  address: 'tcp://0.0.0.0:9091'
+
+log:
+  level: info
+
+totp:
+  issuer: example.com
+
+authentication_backend:
+  file:
+    path: /config/users_database.yml
+    password:
+      algorithm: argon2
+
+access_control:
+  default_policy: deny
+  rules:
+    # The Authelia portal itself must always be reachable.
+    - domain: 'auth.example.com'
+      policy: bypass
+    # Everything else behind the proxy requires a login.
+    - domain: '*.example.com'
+      policy: one_factor
+
+session:
+  cookies:
+    - name: authelia_session
+      domain: 'example.com'
+      authelia_url: 'http://auth.example.com'
+      expiration: '1 hour'
+      inactivity: '5 minutes'
+
+regulation:
+  max_retries: 3
+  find_time: '2 minutes'
+  ban_time: '5 minutes'
+
+storage:
+  local:
+    path: /data/db.sqlite3
+
+notifier:
+  # Dev notifier: writes password-reset / 2FA links to a file instead of email.
+  filesystem:
+    filename: /data/notification.txt
