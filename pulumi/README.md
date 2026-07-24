@@ -5,6 +5,7 @@ Docker provider:
 
 - a **Neo4j** container (`neo4j:5-community` by default),
 - a **MinIO** container (`minio/minio:latest` by default) for object storage,
+- a **Qdrant** container (`qdrant/qdrant:latest` by default) vector database,
 - a **Traefik** reverse proxy (`traefik:v3.1` by default) that fronts the HTTP
   UIs via Docker label discovery,
 - an **Authelia** SSO provider (`authelia/authelia:4.38` by default) wired into
@@ -12,7 +13,7 @@ Docker provider:
 - a **shared bridge network** (`kairosis-net`) so the containers can reach each
   other by name (e.g. `bolt://kairosis-neo4j:7687`, `http://kairosis-minio:9000`),
 - **on-disk volumes** bind-mounted under `./data` (Neo4j `data`/`logs`, MinIO
-  `data`, Authelia `data`).
+  `data`, Qdrant `data`, Authelia `data`).
 
 ## Reverse proxy (Traefik) + SSO (Authelia)
 
@@ -28,6 +29,7 @@ before it reaches the service.
 | http://neo4j.example.com | Neo4j Browser (7474) | SSO |
 | http://minio.example.com | MinIO console (9001) | SSO |
 | http://s3.example.com | MinIO S3 API (9000) | open (programmatic clients) |
+| http://qdrant.example.com | Qdrant dashboard/REST (6333) | SSO |
 | http://localhost:8080 | Traefik dashboard | open (insecure API) |
 
 Routing is driven by `traefik.*` labels on each container; Traefik discovers
@@ -41,7 +43,7 @@ the auth cookie. The default `domain` is therefore `example.com`. Point the
 sub-domains at your machine by adding to `/etc/hosts`:
 
 ```
-127.0.0.1 auth.example.com neo4j.example.com minio.example.com s3.example.com
+127.0.0.1 auth.example.com neo4j.example.com minio.example.com s3.example.com qdrant.example.com
 ```
 
 If you set a different `domain`, also update the three `example.com` references
@@ -75,6 +77,7 @@ pulumi/
     services/
       neo4j.ts          one factory per service
       minio.ts
+      qdrant.ts
       authelia.ts
       traefik.ts
   authelia/             Authelia config mounted read-only into the container
@@ -124,6 +127,9 @@ http://localhost:8474) and connect over Bolt at `boltUrl`
 | `minioPassword`| `changeme` (secret)  | MinIO root password (min 8 chars)            |
 | `minioApiPort` | `9100`               | Host port mapped to the S3 API (9000)        |
 | `minioConsolePort` | `9101`           | Host port mapped to the console (9001)       |
+| `qdrantImage`  | `qdrant/qdrant:latest` | Qdrant image to run                        |
+| `qdrantHttpPort` | `6333`             | Host port mapped to the REST API/dashboard (6333) |
+| `qdrantGrpcPort` | `6334`             | Host port mapped to gRPC (6334)              |
 | `traefikImage` | `traefik:v3.1`       | Traefik image to run                         |
 | `traefikHttpPort` | `80`              | Host port for the Traefik `web` entrypoint   |
 | `traefikDashboardPort` | `8080`       | Host port for the Traefik dashboard/API      |
